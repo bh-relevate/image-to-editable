@@ -1,0 +1,6 @@
+rapidocr-onnxruntime
+python-pptx
+pillow
+opencv-python-headless
+numpy
+tkinterdnd2

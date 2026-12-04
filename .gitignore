@@ -1,0 +1,18 @@
+# macOS
+.DS_Store
+
+# Built desktop apps (too large for git; files over 100 MB are rejected by GitHub)
+*.zip
+*.app/
+dist/
+build/
+*.spec
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Local shortcuts / internal links
+*.url
