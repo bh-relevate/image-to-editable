@@ -6,6 +6,34 @@
   const engineStatus = $("engineStatus");
   const { analyze, build, FORMATS, plainText, isPdf } = window.ImageToEditable;
 
+  // ------------------------------------------------------------------ theme
+  // Solar Data (light) or Deep Space (dark). index.html sets the first value before paint.
+  const THEME_KEY = "image-to-editable:theme";
+  const themeBtn = $("themeToggle");
+  function syncThemeButton() {
+    const deep = document.documentElement.dataset.theme === "deep";
+    themeBtn.setAttribute("aria-label", deep ? "Switch to light theme" : "Switch to dark theme");
+    themeBtn.title = deep ? "Switch to light theme" : "Switch to dark theme";
+  }
+  themeBtn.addEventListener("click", () => {
+    const next = document.documentElement.dataset.theme === "deep" ? "solar" : "deep";
+    document.documentElement.dataset.theme = next;
+    try { localStorage.setItem(THEME_KEY, next); } catch (_) { /* ignore */ }
+    syncThemeButton();
+  });
+  syncThemeButton();
+
+  // Top-nav tabs: mark the section in view as current.
+  const navTabs = [...document.querySelectorAll(".nav-tab")];
+  const howSection = $("how");
+  function syncNav() {
+    const inHow = howSection.getBoundingClientRect().top < window.innerHeight * 0.4;
+    navTabs.forEach((a) => a.toggleAttribute("aria-current", (a.getAttribute("href") === "#how") === inHow));
+    navTabs.forEach((a) => a.hasAttribute("aria-current") && a.setAttribute("aria-current", "page"));
+  }
+  window.addEventListener("scroll", syncNav, { passive: true });
+  syncNav();
+
   const items = [];          // { id, file, name, status, doc, cache, el }
   let nextId = 1;
   let running = false;
@@ -187,20 +215,20 @@
     actions.replaceChildren();
     if (item.status === "done") {
       const f = format();
-      const main = button(`Download ${FORMATS[f].label}`, "primary", (b) => downloadItem(item, f, b));
+      const main = button(`Download ${FORMATS[f].label}`, "btn btn-ghost btn-sm", (b) => downloadItem(item, f, b));
       const also = document.createElement("div");
       also.className = "also";
       also.append("Also:");
       for (const other of Object.keys(FORMATS)) {
-        if (other !== f) also.append(button(FORMATS[other].label, "link", (b) => downloadItem(item, other, b)));
+        if (other !== f) also.append(button(FORMATS[other].label, "btn-link", (b) => downloadItem(item, other, b)));
       }
-      also.append(button("Copy text", "link", (b) => copyText(plainText(item.doc), b)));
+      also.append(button("Copy text", "btn-link", (b) => copyText(plainText(item.doc), b)));
       const col = document.createElement("div");
       col.className = "download-col";
       col.append(main, also);
       actions.append(col);
     }
-    if (item.status !== "working") actions.append(button("Remove", "link", () => removeItem(item)));
+    if (item.status !== "working") actions.append(button("Remove", "btn-link subtle", () => removeItem(item)));
     $("downloadAll").disabled = !items.some((i) => i.status === "done");
     $("downloadAll").textContent = `Download all (${FORMATS[format()].label})`;
   }

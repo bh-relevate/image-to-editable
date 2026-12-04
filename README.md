@@ -82,6 +82,20 @@ European characters only.
 Pages on a private repo needs a paid GitHub plan. The site itself is public to anyone with the link,
 unless you're on GitHub Enterprise Cloud.
 
+## Look and feel
+
+The page follows the ELE Cosmic Design System (the `ai-design-system` repo). It uses Montserrat, the system's
+spacing, radius, colour and effect tokens, the Top Nav app shell, and its button hierarchy: only one solid
+button (**Choose files**) is on screen, and everything else is outlined.
+
+It has both of the system's themes: **Solar Data** (light) and **Deep Space** (dark). On the first visit
+it follows the computer's light or dark setting. The moon/sun button in the top bar switches themes, and
+the choice is remembered.
+
+In `style.css`, tokens that have a CSS name in Figma use that exact name (`--md-*`, `--rh-*`,
+`--color-border-*`, `--spacing-*`, `--radius-*`). Tokens with no CSS name in Figma use a local `--app-*`
+name, with the token path in a comment beside it.
+
 ## Making changes
 
 GitHub Pages lets browsers cache files for 10 minutes. When you change `style.css`, `convert.js` or
