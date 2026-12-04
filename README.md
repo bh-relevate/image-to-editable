@@ -82,6 +82,12 @@ European characters only.
 Pages on a private repo needs a paid GitHub plan. The site itself is public to anyone with the link,
 unless you're on GitHub Enterprise Cloud.
 
+## Making changes
+
+GitHub Pages lets browsers cache files for 10 minutes. When you change `style.css`, `convert.js` or
+`app.js`, bump the `?v=` number on all three in `index.html`. Otherwise people can get the new page with
+old scripts, which shows up as errors like "PptxGenJS is not defined".
+
 ## Run locally
 
 Browsers won't run the page from `file://`. Serve the folder instead:
