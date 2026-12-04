@@ -4,8 +4,9 @@
   const $ = (id) => document.getElementById(id);
   const drop = $("drop"), fileInput = $("file"), queueEl = $("queue"), queueHead = $("queueHead");
   const engineStatus = $("engineStatus");
+  const { analyze, build, FORMATS, plainText, isPdf } = window.ImageToEditable;
 
-  const items = [];          // { id, file, name, status, result, el }
+  const items = [];          // { id, file, name, status, doc, cache, el }
   let nextId = 1;
   let running = false;
 
@@ -13,6 +14,26 @@
   const scale = $("scale"), scaleOut = $("scaleOut"), conf = $("conf"), confOut = $("confOut");
   scale.addEventListener("input", () => (scaleOut.value = Number(scale.value).toFixed(2) + "×"));
   conf.addEventListener("input", () => (confOut.value = conf.value));
+
+  const FORMAT_HELP = {
+    pptx: "One slide per image or PDF page. Each line of text is an editable text box over the image.",
+    pdf: "Keeps the original layout, with real, selectable and searchable text over the image.",
+    docx: "The text in reading order, with headings and bullet lists picked up from the layout. Images aren't included.",
+    md: "Plain text with # headings and - lists. Good for wikis, docs and AI tools. Images aren't included.",
+  };
+
+  const format = () => document.querySelector("input[name=format]:checked").value;
+
+  function onFormatChange() {
+    const f = format();
+    $("formatHelp").textContent = FORMAT_HELP[f];
+    const flowing = f === "docx" || f === "md";
+    $("bgField").dataset.off = flowing;
+    $("bgField").querySelectorAll("input").forEach((i) => (i.disabled = flowing));
+    items.forEach((i) => updateItem(i));
+    saveSettings();
+  }
+  document.querySelectorAll("input[name=format]").forEach((r) => r.addEventListener("change", onFormatChange));
 
   // Remember settings between visits.
   const SETTINGS_KEY = "image-to-editable:settings";
@@ -22,25 +43,35 @@
     if (s.scale) scale.value = s.scale;
     if (s.conf != null) conf.value = s.conf;
     if (s.lang) $("lang").value = s.lang;
-    if (s.bg) document.querySelector(`input[name=bg][value="${s.bg}"]`)?.click();
+    if (s.bg) { const r = document.querySelector(`input[name=bg][value="${s.bg}"]`); if (r) r.checked = true; }
+    if (s.format) { const r = document.querySelector(`input[name=format][value="${s.format}"]`); if (r) r.checked = true; }
   } catch (_) { /* ignore */ }
   scale.dispatchEvent(new Event("input"));
   conf.dispatchEvent(new Event("input"));
+  onFormatChange();
 
-  function currentOpts() {
-    const opts = {
+  function saveSettings() {
+    try {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify({
+        font: $("font").value.trim(), scale: scale.value, conf: conf.value, lang: $("lang").value,
+        bg: document.querySelector("input[name=bg]:checked").value, format: format(),
+      }));
+    } catch (_) { /* ignore */ }
+  }
+  ["font", "scale", "conf", "lang"].forEach((id) => $(id).addEventListener("change", saveSettings));
+  document.querySelectorAll("input[name=bg]").forEach((r) => r.addEventListener("change", saveSettings));
+
+  /** Settings that only affect how files are built (no re-run needed). */
+  function buildOpts() {
+    return {
       font: $("font").value.trim() || "Arial",
       fontScale: Number(scale.value),
       background: document.querySelector("input[name=bg]:checked").value,
-      minConf: Number(conf.value),
-      lang: $("lang").value,
     };
-    try {
-      localStorage.setItem(SETTINGS_KEY, JSON.stringify({
-        font: opts.font, scale: scale.value, conf: conf.value, lang: opts.lang, bg: opts.background,
-      }));
-    } catch (_) { /* ignore */ }
-    return opts;
+  }
+  /** Settings that affect text recognition (need a re-run). */
+  function ocrOpts() {
+    return { minConf: Number(conf.value), lang: $("lang").value };
   }
 
   // ------------------------------------------------------------- OCR worker
@@ -60,17 +91,17 @@
   function hideEngine() { engineStatus.hidden = true; }
 
   // ---------------------------------------------------------------- adding
-  const IMAGE_RE = /^image\/(png|jpe?g|bmp|webp|gif|tiff)$/i;
-  const EXT_RE = /\.(png|jpe?g|bmp|webp|gif|tiff?)$/i;
+  const TYPE_RE = /^(image\/(png|jpe?g|bmp|webp|gif|tiff)|application\/pdf)$/i;
+  const EXT_RE = /\.(png|jpe?g|bmp|webp|gif|tiff?|pdf)$/i;
 
   function addFiles(fileList) {
-    const files = [...fileList].filter((f) => IMAGE_RE.test(f.type) || EXT_RE.test(f.name));
+    const files = [...fileList].filter((f) => TYPE_RE.test(f.type) || EXT_RE.test(f.name));
     if (!files.length) return;
     for (const file of files) {
       const name = file.name && file.name !== "image.png"
         ? file.name
         : `pasted-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.png`;
-      const item = { id: nextId++, file, name, status: "queued", result: null };
+      const item = { id: nextId++, file, name, status: "queued", doc: null, cache: new Map() };
       item.el = renderItem(item);
       queueEl.appendChild(item.el);
       items.push(item);
@@ -103,50 +134,75 @@
   function renderItem(item) {
     const li = document.createElement("li");
     li.className = "item";
-    const thumb = document.createElement("img");
-    thumb.className = "thumb";
-    thumb.alt = "";
-    thumb.src = URL.createObjectURL(item.file);
     li.innerHTML = `
+      <div class="thumb"></div>
       <div class="meta">
         <div class="name"></div>
         <div class="status"></div>
         <div class="bar"><span></span></div>
       </div>
       <div class="actions"></div>`;
-    li.prepend(thumb);
+    setThumb(li, isPdf(item.file) ? null : URL.createObjectURL(item.file));
     li.querySelector(".name").textContent = item.name;
     updateItem(item, li);
     return li;
   }
 
+  function setThumb(li, src) {
+    const box = li.querySelector(".thumb");
+    if (box.dataset.url) URL.revokeObjectURL(box.dataset.url);
+    if (!src) { box.className = "thumb pdf"; box.textContent = "PDF"; return; }
+    const img = document.createElement("img");
+    img.alt = "";
+    img.src = src;
+    if (src.startsWith("blob:")) box.dataset.url = src;
+    box.className = "thumb";
+    box.replaceChildren(img);
+  }
+
+  function statusText(item) {
+    switch (item.status) {
+      case "queued": return "Waiting…";
+      case "working": return item.stage || "Working…";
+      case "done": {
+        const pages = item.doc.pages.length, lines = item.doc.lineCount;
+        const p = pages > 1 ? `${pages} pages · ` : "";
+        return `${p}${lines} text line${lines === 1 ? "" : "s"} found`;
+      }
+      case "empty": return "No text found. Try lowering the minimum confidence under Advanced, then Re-run.";
+      case "error": return "Something went wrong: " + item.error;
+    }
+    return "";
+  }
+
   function updateItem(item, li = item.el, progress) {
-    const status = li.querySelector(".status");
+    if (!li) return;
     const bar = li.querySelector(".bar");
     const actions = li.querySelector(".actions");
     li.dataset.state = item.status;
+    li.querySelector(".status").textContent = statusText(item);
     bar.hidden = item.status !== "working";
     if (progress != null) bar.firstElementChild.style.width = Math.round(progress * 100) + "%";
 
-    switch (item.status) {
-      case "queued": status.textContent = "Waiting…"; break;
-      case "working": status.textContent = item.stage || "Working…"; break;
-      case "done": status.textContent = `${item.result.lines.length} text line${item.result.lines.length === 1 ? "" : "s"} found`; break;
-      case "empty": status.textContent = "No text found. Try lowering the minimum confidence under Advanced."; break;
-      case "error": status.textContent = "Something went wrong: " + item.error; break;
-    }
-
     actions.replaceChildren();
     if (item.status === "done") {
-      actions.append(
-        button("Download .pptx", "primary", () => download(item.result.blob, pptxName(item))),
-        button("Copy text", "ghost", (b) => copyText(item.result.text, b)),
-      );
+      const f = format();
+      const main = button(`Download ${FORMATS[f].label}`, "primary", (b) => downloadItem(item, f, b));
+      const also = document.createElement("div");
+      also.className = "also";
+      also.append("Also:");
+      for (const other of Object.keys(FORMATS)) {
+        if (other !== f) also.append(button(FORMATS[other].label, "link", (b) => downloadItem(item, other, b)));
+      }
+      also.append(button("Copy text", "link", (b) => copyText(plainText(item.doc), b)));
+      const col = document.createElement("div");
+      col.className = "download-col";
+      col.append(main, also);
+      actions.append(col);
     }
-    if (!running || item.status !== "working") {
-      actions.append(button("Remove", "link", () => removeItem(item)));
-    }
+    if (item.status !== "working") actions.append(button("Remove", "link", () => removeItem(item)));
     $("downloadAll").disabled = !items.some((i) => i.status === "done");
+    $("downloadAll").textContent = `Download all (${FORMATS[format()].label})`;
   }
 
   function button(label, cls, onClick) {
@@ -158,8 +214,39 @@
     return b;
   }
 
+  // -------------------------------------------------------------- downloads
   function stem(name) { return name.replace(/\.[^.]+$/, ""); }
-  function pptxName(item) { return `${stem(item.name)}_editable.pptx`; }
+  function outName(item, f) {
+    return f === "md" ? `${stem(item.name)}.md` : `${stem(item.name)}_editable.${FORMATS[f].ext}`;
+  }
+
+  async function getBlob(item, f) {
+    const opts = buildOpts();
+    const key = f + JSON.stringify(f === "md" ? {} : opts);
+    if (!item.cache.has(key)) item.cache.set(key, build(item.doc, f, opts));
+    try {
+      return await item.cache.get(key);
+    } catch (err) {
+      item.cache.delete(key);
+      throw err;
+    }
+  }
+
+  async function downloadItem(item, f, btn) {
+    const old = btn && btn.textContent;
+    if (btn) { btn.disabled = true; btn.textContent = "Preparing…"; }
+    try {
+      download(await getBlob(item, f), outName(item, f));
+    } catch (err) {
+      console.error(err);
+      item.status = "error";
+      item.error = `couldn't build the ${FORMATS[f].label} file (${err?.message || err})`;
+      updateItem(item);
+      return;
+    } finally {
+      if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = old; }
+    }
+  }
 
   function download(blob, filename) {
     const a = document.createElement("a");
@@ -185,7 +272,7 @@
   function removeItem(item) {
     const i = items.indexOf(item);
     if (i >= 0) items.splice(i, 1);
-    URL.revokeObjectURL(item.el.querySelector(".thumb").src);
+    setThumb(item.el, null);
     item.el.remove();
     if (!items.length) queueHead.hidden = true;
     $("downloadAll").disabled = !items.some((i) => i.status === "done");
@@ -195,48 +282,57 @@
     [...items].filter((i) => i.status !== "working").forEach(removeItem);
   });
 
-  $("downloadAll").addEventListener("click", async () => {
+  $("downloadAll").addEventListener("click", async (e) => {
+    const btn = e.currentTarget, f = format(), label = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = "Preparing…";
     // Browsers may ask once to allow multiple downloads.
     for (const item of items.filter((i) => i.status === "done")) {
-      download(item.result.blob, pptxName(item));
+      await downloadItem(item, f);
       await new Promise((r) => setTimeout(r, 400));
     }
+    btn.disabled = false;
+    btn.textContent = label;
   });
 
   $("rerun").addEventListener("click", () => {
-    items.forEach((i) => { if (i.status !== "working") { i.status = "queued"; i.result = null; updateItem(i); } });
+    items.forEach((i) => {
+      if (i.status !== "working") { i.status = "queued"; i.doc = null; i.cache.clear(); updateItem(i); }
+    });
     processQueue();
   });
 
   // -------------------------------------------------------------- processing
+  const STAGE_LABEL = { render: "Opening page…", ocr: "Reading text…", clean: "Cleaning background…" };
+
   async function processQueue() {
     if (running) return;
     running = true;
     try {
       let item;
       while ((item = items.find((i) => i.status === "queued"))) {
-        const opts = currentOpts();
+        const opts = ocrOpts();
         item.status = "working";
-        item.stage = "Reading text…";
+        item.stage = isPdf(item.file) ? "Opening PDF…" : "Reading text…";
         updateItem(item, item.el, 0);
-        progressCb = (m) => {
-          if (m.status === "recognizing text") updateItem(item, item.el, m.progress * 0.85);
+
+        let page = 0, pages = 1, stage = "render";
+        const report = (frac) => {
+          const pre = pages > 1 ? `Page ${page + 1} of ${pages}: ` : "";
+          item.stage = pre + STAGE_LABEL[stage];
+          updateItem(item, item.el, (page + frac) / pages);
         };
+        progressCb = (m) => { if (stage === "ocr" && m.status === "recognizing text") report(0.1 + m.progress * 0.75); };
+
         try {
           const w = await getWorker(opts.lang);
-          const run = window.ImageToEditable.convertImage(w, item.file, opts);
-          // After OCR finishes, the remaining time is spent building the slide.
-          const stageTimer = setInterval(() => {
-            if (item.el.querySelector(".bar span").style.width === "85%") {
-              item.stage = "Building slide…";
-              updateItem(item, item.el, 0.9);
-              clearInterval(stageTimer);
-            }
-          }, 150);
-          const result = await run;
-          clearInterval(stageTimer);
-          item.result = result;
-          item.status = result.lines.length ? "done" : "empty";
+          const doc = await analyze(w, item.file, opts, (i, n, s) => {
+            page = i; pages = n; stage = s;
+            report(s === "render" ? 0 : s === "ocr" ? 0.1 : 0.88);
+          });
+          item.doc = doc;
+          item.status = doc.lineCount ? "done" : "empty";
+          if (isPdf(item.file) && doc.pages[0]) setThumb(item.el, doc.pages[0].originalUrl);
         } catch (err) {
           console.error(err);
           item.status = "error";
